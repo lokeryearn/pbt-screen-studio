@@ -1127,7 +1127,7 @@
     };
   }
 
-  // ==================== ATOM-LEVEL SHAP PROJECTION ====================
+  // ==================== ATOM-LEVEL SHAP PROJECTION (Chemically Grounded & Substructure-Aware) ====================
   function estimateAtomShap(smiOrGraph, shapList) {
     const graph = typeof smiOrGraph === "string" ? parseSmilesSingle(smiOrGraph) : smiOrGraph;
     const { atoms } = graph;
@@ -1138,6 +1138,17 @@
 
     const isHal = (el) => el === "F" || el === "Cl" || el === "Br" || el === "I";
     const isPolar = (el) => el === "O" || el === "N";
+    const isCarbonylC = (i) => atoms[i].elem === "C" && atoms[i].neighbors.some((nb) => nb.order === 2 && atoms[nb.to].elem === "O");
+    const isCarbonylO = (i) => atoms[i].elem === "O" && atoms[i].neighbors.some((nb) => nb.order === 2 && atoms[nb.to].elem === "C");
+    const isQuatC = (i) => atoms[i].elem === "C" && atoms[i].neighbors.filter((nb) => atoms[nb.to].elem === "C").length >= 3 && atoms[i].neighbors.length >= 4;
+    const isRingJunction = (i) => atoms[i].inRing && atoms[i].neighbors.filter((nb) => atoms[nb.to].inRing).length >= 3;
+
+    // Helper: distribute feature SHAP `val` across matched atom indices (scaled inversely by sqrt(count) so specific motifs stand out sharply)
+    function distribute(indices, val, gain = 1.0) {
+      if (!indices.length) return;
+      const w = (val * gain) / Math.pow(indices.length, 0.55);
+      for (const idx of indices) scores[idx] += w;
+    }
 
     for (const item of items) {
       const f = String(item.feature || "");
@@ -1145,62 +1156,92 @@
       if (Math.abs(v) < 1e-4) continue;
 
       if (f === "LogP") {
-        for (let i = 0; i < N; i++) {
-          const a = atoms[i];
-          if (isHal(a.elem) || a.elem === "S") scores[i] += v * 0.85;
-          else if (a.elem === "C") {
-            const hasPolarNb = a.neighbors.some((nb) => isPolar(atoms[nb.to].elem));
-            scores[i] += v * (hasPolarNb ? 0.15 : (a.aromatic ? 0.65 : 0.45));
-          } else if (isPolar(a.elem)) {
-            scores[i] += v * 0.40;
+        if (v > 0) {
+          // High lipophilicity raising risk: distribute gently across hydrophobic atoms ONLY (never polar O/N or carbonyl C=O)
+          const lipo = [];
+          for (let i = 0; i < N; i++) {
+            const a = atoms[i];
+            if (isHal(a.elem) || a.elem === "S") lipo.push(i);
+            else if (a.elem === "C" && !isCarbonylC(i) && !a.neighbors.some((nb) => isPolar(atoms[nb.to].elem))) lipo.push(i);
+          }
+          distribute(lipo, v, 0.52);
+        } else {
+          // Low lipophilicity lowering risk: localize strongly to polar O/N (and mildly to polar-bonded C)
+          const pol = [], adj = [];
+          for (let i = 0; i < N; i++) {
+            if (isPolar(atoms[i].elem)) pol.push(i);
+            else if (atoms[i].elem === "C" && atoms[i].neighbors.some((nb) => isPolar(atoms[nb.to].elem))) adj.push(i);
+          }
+          if (pol.length) {
+            distribute(pol, v, 1.15);
+            distribute(adj, v, 0.30);
+          } else {
+            // Non-polar small hydrocarbon with low LogP
+            distribute(Array.from({ length: N }, (_, k) => k), v, 0.45);
           }
         }
-      } else if (f === "NumHalogens" || f === "HalogenFrac" || f === "NumF" || f === "NumCl" || f === "NumBr" || f === "NumI" || f === "RingFCount" || f === "CF2_CF3_Count" || f === "AromaticClBrCount") {
-        let hitAny = false;
+      } else if (f === "NumHalogens" || f === "HalogenFrac" || f === "NumF" || f === "NumCl" || f === "NumBr" || f === "NumI" || f === "RingFCount" || f === "CF2_CF3_Count" || f === "AromaticClBrCount" || f === "FP_134" || f === "FP_107") {
+        // Only localize to actual halogen atoms (and ipso-C for FP_107); absent halogens (0 hits) are molecule-level absence and do not paint arbitrary carbons!
+        const hals = [], ipso = [];
         for (let i = 0; i < N; i++) {
           const a = atoms[i];
           const match = (f === "NumF" || f === "RingFCount" || f === "CF2_CF3_Count") ? a.elem === "F"
             : (f === "NumCl" ? a.elem === "Cl" : (f === "NumBr" ? a.elem === "Br" : (f === "NumI" ? a.elem === "I" : isHal(a.elem))));
           if (match) {
-            hitAny = true;
-            scores[i] += v * 1.45;
-            for (const nb of a.neighbors) scores[nb.to] += v * 0.48;
+            hals.push(i);
+            for (const nb of a.neighbors) ipso.push(nb.to);
           }
         }
-        // When a molecule has 0 halogens and NumHalogens pushes risk DOWN, project gently onto polar/core heteroatoms & unsubstituted carbons
-        if (!hitAny) {
-          for (let i = 0; i < N; i++) {
-            const a = atoms[i];
-            scores[i] += v * (isPolar(a.elem) ? 0.72 : (a.neighbors.length <= 2 ? 0.35 : 0.20));
-          }
+        if (hals.length) {
+          distribute(hals, v, 1.35);
+          distribute([...new Set(ipso)], v, f === "FP_107" ? 0.80 : 0.35);
         }
+      } else if (f === "FP_154" || f === "FG_Carbonyl" || f === "FG_CarboxylicAcid" || f === "FG_Ester" || f === "FG_Amide") {
+        // Carbonyl C=O exact motif
+        const hits = [];
+        for (let i = 0; i < N; i++) {
+          if (isCarbonylC(i) || isCarbonylO(i)) hits.push(i);
+        }
+        distribute(hits, v, 1.45);
+      } else if (f === "FP_66") {
+        // Quaternary carbon [#6]~[#6](~[#6])(~[#6])~*
+        const hits = [];
+        for (let i = 0; i < N; i++) if (isQuatC(i)) hits.push(i);
+        distribute(hits, v, 1.45);
+      } else if (f === "FP_112") {
+        // Any 4-connected heavy atom *~*(~*)(~*)~*
+        const hits = [];
+        for (let i = 0; i < N; i++) if (atoms[i].neighbors.length >= 4) hits.push(i);
+        distribute(hits, v, 1.30);
+      } else if (f === "FP_105") {
+        // Fused ring bridgehead *@*(@*)@*
+        const hits = [];
+        for (let i = 0; i < N; i++) if (isRingJunction(i)) hits.push(i);
+        distribute(hits, v, 1.45);
+      } else if (f === "FP_101" || f === "FP_145" || f === "FP_163" || f === "AromaticAtoms" || f === "AromaticRingsEst" || f === "NumAromaticRings" || f === "NumAromaticBonds") {
+        const hits = [];
+        for (let i = 0; i < N; i++) {
+          if (f.includes("Aromatic") ? atoms[i].aromatic : atoms[i].inRing) hits.push(i);
+        }
+        distribute(hits, v, 0.72);
       } else if (f === "TPSA" || f === "NumO" || f === "NumN" || f === "NumHDonors" || f === "NumHAcceptors" || f === "HetFrac" || f.startsWith("FG_")) {
-        for (let i = 0; i < N; i++) {
-          const a = atoms[i];
-          if (isPolar(a.elem) || a.elem === "S" || a.elem === "P") {
-            scores[i] += v * 1.25;
-            for (const nb of a.neighbors) {
-              if (atoms[nb.to].elem === "C") scores[nb.to] += v * 0.32;
-            }
-          }
+        const pol = [];
+        for (let i = 0; i < N; i++) if (isPolar(atoms[i].elem) || atoms[i].elem === "S" || atoms[i].elem === "P") pol.push(i);
+        if (v < 0 && pol.length) {
+          // Polar atoms actively reducing PBT risk (high TPSA / polar functional groups)
+          distribute(pol, v, 1.25);
+        } else if (v > 0 && f !== "TPSA") {
+          distribute(pol, v, 0.85);
+        } else if (v > 0 && f === "TPSA") {
+          // Positive TPSA SHAP means LOW polarity (absence of polar surface) raises risk -> subtle boost on nonpolar ring/branched carbons, NEVER on O/N!
+          const nonpol = [];
+          for (let i = 0; i < N; i++) if (atoms[i].elem === "C" && !isCarbonylC(i) && !atoms[i].neighbors.some((nb) => isPolar(atoms[nb.to].elem))) nonpol.push(i);
+          distribute(nonpol, v, 0.30);
         }
-      } else if (f === "AromaticAtoms" || f === "AromaticRingsEst" || f === "NumAromaticRings" || f === "NumAromaticBonds") {
-        for (let i = 0; i < N; i++) {
-          if (atoms[i].aromatic) scores[i] += v * 0.85;
-        }
-      } else if (f === "BertzCT" || f === "Complexity" || f === "MolWt" || f === "HeavyAtomCount" || f === "RingAtoms" || f === "NumRings") {
-        for (let i = 0; i < N; i++) {
-          const a = atoms[i];
-          const w = (a.inRing ? 0.55 : 0.25) + (a.neighbors.length >= 3 ? 0.35 : 0);
-          scores[i] += v * w;
-        }
-      } else {
-        // MACCS FP_* or circular CFP_* fallback: highlight functional/branched/ring centers subtly
-        for (let i = 0; i < N; i++) {
-          const a = atoms[i];
-          const w = isHal(a.elem) ? 0.7 : (isPolar(a.elem) ? 0.65 : (a.inRing || a.neighbors.length >= 3 ? 0.38 : 0.14));
-          scores[i] += v * w;
-        }
+      } else if (f === "BertzCT" || f === "Complexity" || f === "MolWt" || f === "ExactMolWt" || f === "HeavyAtomCount" || f === "RingAtoms" || f === "NumRings") {
+        const hubs = [];
+        for (let i = 0; i < N; i++) if (atoms[i].inRing || atoms[i].neighbors.length >= 3) hubs.push(i);
+        distribute(hubs.length ? hubs : Array.from({ length: N }, (_, k) => k), v, 0.40);
       }
     }
 
@@ -1210,10 +1251,9 @@
       if (a > maxAbs) maxAbs = a;
     }
     if (maxAbs < 1e-6) {
-      // Fallback polarity/lipophilicity heuristic if no SHAP features provided
       for (let i = 0; i < N; i++) {
         const a = atoms[i];
-        scores[i] = isHal(a.elem) ? 0.85 : (isPolar(a.elem) ? -0.55 : (a.aromatic ? 0.35 : 0.1));
+        scores[i] = isHal(a.elem) ? 0.85 : (isPolar(a.elem) ? -0.60 : (a.aromatic ? 0.35 : 0.0));
       }
       maxAbs = 1.0;
     }

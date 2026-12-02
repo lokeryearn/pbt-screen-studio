@@ -467,25 +467,33 @@
           const sty = CPK[p.el] || { base: "#64748b", hi: "#cbd5e1", r: 0.7 };
           const rad = Math.max(5.5, Math.min(24, p.scale * sty.r * 0.46));
 
-          // Fluorine glow or SHAP heat aura (vivid & unmistakable when toggled!)
-          if (showShapHalo && Math.abs(p.shap || 0) >= 0.20) {
+          // Graded SHAP heat aura (intensity & radius scale continuously with |SHAP|; dashed hotspot ring only for dominant atoms >= 0.50!)
+          const absShap = Math.abs(p.shap || 0);
+          if (showShapHalo && absShap >= 0.28) {
             const isPosShap = p.shap > 0;
-            const gCol = isPosShap ? "rgba(248, 113, 113, 0.72)" : "rgba(45, 212, 191, 0.68)";
-            const gr = ctx.createRadialGradient(p.sx, p.sy, rad * 0.55, p.sx, p.sy, rad * 2.45);
+            const norm = Math.min(1.0, absShap);
+            const alpha = (0.14 + 0.68 * Math.pow(norm, 1.35)).toFixed(2);
+            const haloRad = rad * (1.50 + 1.05 * norm);
+            const gCol = isPosShap ? `rgba(248, 113, 113, ${alpha})` : `rgba(45, 212, 191, ${alpha})`;
+            const gr = ctx.createRadialGradient(p.sx, p.sy, rad * 0.52, p.sx, p.sy, haloRad);
             gr.addColorStop(0, gCol);
             gr.addColorStop(1, "rgba(0,0,0,0)");
             ctx.fillStyle = gr;
             ctx.beginPath();
-            ctx.arc(p.sx, p.sy, rad * 2.45, 0, Math.PI * 2);
+            ctx.arc(p.sx, p.sy, haloRad, 0, Math.PI * 2);
             ctx.fill();
-            ctx.save();
-            ctx.beginPath();
-            ctx.setLineDash([3, 2.5]);
-            ctx.arc(p.sx, p.sy, rad * 1.48, 0, Math.PI * 2);
-            ctx.strokeStyle = isPosShap ? "rgba(248, 113, 113, 0.85)" : "rgba(94, 234, 212, 0.85)";
-            ctx.lineWidth = 1.4;
-            ctx.stroke();
-            ctx.restore();
+            // Dashed ring ONLY for primary hotspot atoms (|SHAP| >= 0.50) so focal motifs stand out sharply!
+            if (absShap >= 0.50) {
+              ctx.save();
+              ctx.beginPath();
+              ctx.setLineDash([3, 2.5]);
+              ctx.arc(p.sx, p.sy, rad * (1.36 + 0.22 * norm), 0, Math.PI * 2);
+              const rAlpha = (0.45 + 0.45 * norm).toFixed(2);
+              ctx.strokeStyle = isPosShap ? `rgba(248, 113, 113, ${rAlpha})` : `rgba(94, 234, 212, ${rAlpha})`;
+              ctx.lineWidth = norm >= 0.80 ? 1.7 : 1.25;
+              ctx.stroke();
+              ctx.restore();
+            }
           } else if (sty.glow) {
             const gr = ctx.createRadialGradient(p.sx, p.sy, rad * 0.6, p.sx, p.sy, rad * 2.1);
             gr.addColorStop(0, sty.glow);
@@ -543,7 +551,7 @@
         ctx.textBaseline = "middle";
         ctx.fillText(txt, 20, 24);
       } else if (showShapHalo && hasAnyShap) {
-        const txt = curLang === "en" ? "SHAP Heat: Red ↑ Risk · Teal ↓ Safe" : "SHAP 热区: 红↑ 推高风险 · 青↓ 降低风险";
+        const txt = curLang === "en" ? "Atom SHAP Map: Red ↑ Hotspot · Teal ↓ Protective" : "SHAP 原子映射: 强红↑ 核心风险 · 强青↓ 抑制位点";
         ctx.font = "600 10.8px -apple-system, sans-serif";
         const tw = ctx.measureText(txt).width + 18;
         ctx.fillStyle = "rgba(10, 28, 36, 0.82)";
