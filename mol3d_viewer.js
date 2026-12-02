@@ -250,16 +250,31 @@
           baseAng = Math.atan2(-sy, -sx);
         }
         const isSp3 = !atoms[u].aromatic && !atoms[u].neighbors.some((nb) => nb.order >= 2);
-        unpl.forEach((v, idx) => {
-          const off = unpl.length === 1 ? 0 : (idx - (unpl.length - 1) / 2) * 0.95;
-          const zShift = isSp3 ? ((idx % 2 === 0 ? 1 : -1) * (unpl.length >= 2 ? 0.78 : 0.45)) : 0.0;
-          const xyLen = Math.sqrt(Math.max(0.4, L * L - zShift * zShift));
+        const heavy = unpl.filter((v) => atoms[v].neighbors.length > 1);
+        const leaves = unpl.filter((v) => atoms[v].neighbors.length <= 1);
+        const ordered = [];
+        if (unpl.length === 3 && heavy.length === 1 && leaves.length === 2) {
+          ordered.push({ v: leaves[0], off: -Math.PI * 0.52, zs: 0.78 });
+          ordered.push({ v: heavy[0], off: 0, zs: (u % 2 === 0 ? 0.36 : -0.36) });
+          ordered.push({ v: leaves[1], off: Math.PI * 0.52, zs: -0.78 });
+        } else {
+          unpl.forEach((v, idx) => {
+            const off = unpl.length === 1 ? 0 : (idx - (unpl.length - 1) / 2) * 0.95;
+            const zs = isSp3 ? ((idx % 2 === 0 ? 1 : -1) * (unpl.length >= 2 ? 0.78 : 0.45)) : 0.0;
+            ordered.push({ v, off, zs });
+          });
+        }
+        let hitNewRing = false;
+        ordered.forEach(({ v, off, zs }) => {
+          const xyLen = Math.sqrt(Math.max(0.4, L * L - zs * zs));
           x[v] = x[u] + xyLen * Math.cos(baseAng + off);
           y[v] = y[u] + xyLen * Math.sin(baseAng + off);
-          z[v] = z[u] + zShift;
+          z[v] = z[u] + zs;
           placed[v] = 1;
+          if (inSmallRing[v]) hitNewRing = true;
         });
         progress = true;
+        if (hitNewRing) break;
       }
     }
 

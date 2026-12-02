@@ -639,6 +639,7 @@
     const x = new Float64Array(N);
     const y = new Float64Array(N);
     const placed = new Uint8Array(N);
+    const depth = new Int32Array(N);
     let rings = findSmallRings(graph, 8);
     // Support pure macrocycles with no small rings (e.g., 12-membered HBCD)
     if (!rings.length) {
@@ -840,7 +841,8 @@
       if (progress) continue;
       // 2. Place any macrocycle bridges spanning two placed small-ring anchors!
       if (placeMacrocycleBridges()) { progress = true; continue; }
-      // 3. Place unplaced non-macrocycle neighbors first (or remaining atoms) with clean 120-deg zigzag/fan angles
+      // 3. Place unplaced neighbors of placed atoms; IMMEDIATELY break back to Step 1
+      //    as soon as any unplaced atom belonging to a small ring is placed (fixes biphenyl/diphenyl ether/etc.!)
       for (let pass = 0; pass < 2 && !progress; pass++) {
         for (let u = 0; u < N; u++) {
           if (!placed[u]) continue;
@@ -849,11 +851,41 @@
             .filter((v) => !placed[v] && (pass === 1 || !(atoms[v].inRing && !inSmallRing[v])));
           if (!unpl.length) continue;
           const plNbs = atoms[u].neighbors.map((nb) => nb.to).filter((v) => placed[v]);
+          let hitNewRing = false;
+
+          // Separate backbone continuations (deg > 1) from terminal leaves (deg === 1, e.g. F/Cl/Br/=O/-CH3)
+          const heavy = unpl.filter((v) => atoms[v].neighbors.length > 1);
+          const leaves = unpl.filter((v) => atoms[v].neighbors.length <= 1);
+          const ordered = [];
+          if (unpl.length === 3 && heavy.length === 1 && leaves.length === 2) {
+            // Classic -CF2- / -C(Me)2- chain unit: backbone straight ahead, 2 leaves perpendicular (+90/-90)!
+            ordered.push({ v: leaves[0], angOff: -Math.PI / 2 });
+            ordered.push({ v: heavy[0], angOff: 0 });
+            ordered.push({ v: leaves[1], angOff: Math.PI / 2 });
+          } else if (unpl.length === 3 && heavy.length === 2 && leaves.length === 1) {
+            // Bulky tertiary/quaternary junction: space two heavy branches wide (+/-75 deg), leaf straight
+            ordered.push({ v: heavy[0], angOff: -Math.PI * 0.42 });
+            ordered.push({ v: leaves[0], angOff: 0 });
+            ordered.push({ v: heavy[1], angOff: Math.PI * 0.42 });
+          } else if (unpl.length === 3) {
+            ordered.push({ v: unpl[0], angOff: -Math.PI / 2 });
+            ordered.push({ v: unpl[1], angOff: 0 });
+            ordered.push({ v: unpl[2], angOff: Math.PI / 2 });
+          } else if (unpl.length === 2) {
+            ordered.push({ v: unpl[0], angOff: -Math.PI / 3 });
+            ordered.push({ v: unpl[1], angOff: Math.PI / 3 });
+          } else {
+            const hasTrip = atoms[u].neighbors.some((nb) => nb.order === 3);
+            const zig = (plNbs.length === 1 && !hasTrip) ? (depth[u] % 2 === 0 ? 0.52 : -0.52) : 0;
+            unpl.forEach((v, idx) => {
+              const off = unpl.length === 1 ? zig : (idx - (unpl.length - 1) / 2) * (Math.PI * 0.45);
+              ordered.push({ v, angOff: off });
+            });
+          }
+
           let baseAng = 0;
           if (plNbs.length === 1) {
-            const prevAng = Math.atan2(y[u] - y[plNbs[0]], x[u] - x[plNbs[0]]);
-            const hasTrip = atoms[u].neighbors.some((nb) => nb.order === 3);
-            baseAng = prevAng + (hasTrip ? 0 : (u % 2 === 0 ? 0.52 : -0.52));
+            baseAng = Math.atan2(y[u] - y[plNbs[0]], x[u] - x[plNbs[0]]);
           } else if (plNbs.length >= 2) {
             let sx = 0, sy = 0;
             for (const v of plNbs) {
@@ -862,14 +894,16 @@
             }
             baseAng = Math.atan2(-sy, -sx);
           }
-          const spread = unpl.length === 1 ? 0 : (unpl.length === 2 ? Math.PI * 0.62 : Math.PI * 0.5);
-          unpl.forEach((v, idx) => {
-            const offset = unpl.length === 1 ? 0 : (idx - (unpl.length - 1) / 2) * spread;
-            x[v] = x[u] + L * Math.cos(baseAng + offset);
-            y[v] = y[u] + L * Math.sin(baseAng + offset);
+
+          ordered.forEach(({ v, angOff }) => {
+            x[v] = x[u] + L * Math.cos(baseAng + angOff);
+            y[v] = y[u] + L * Math.sin(baseAng + angOff);
             placed[v] = 1;
+            depth[v] = depth[u] + 1;
+            if (inSmallRing[v]) hitNewRing = true;
           });
           progress = true;
+          if (hitNewRing) break;
         }
       }
     }
@@ -915,24 +949,46 @@
     const ox = (vw - (maxX - minX)) / 2 - minX;
     const oy = (vh - (maxY - minY)) / 2 - minY;
 
+    // Map each ring bond to its containing small ring centroid so double/aromatic inner lines always face INWARD
+    const ringCentroids = rings.map((r) => {
+      let rx = 0, ry = 0;
+      for (const u of r) { rx += x[u]; ry += y[u]; }
+      return { set: new Set(r), cx: rx / r.length + ox, cy: ry / r.length + oy };
+    });
+
     let svgBonds = "";
     for (const b of bonds) {
       const x1 = x[b.u] + ox, y1 = y[b.u] + oy, x2 = x[b.v] + ox, y2 = y[b.v] + oy;
       const dx = x2 - x1, dy = y2 - y1, d = Math.hypot(dx, dy) || 1;
-      const nx = -dy / d, ny = dx / d;
+      let nx = -dy / d, ny = dx / d;
+      const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+      const hostRing = ringCentroids.find((rc) => rc.set.has(b.u) && rc.set.has(b.v));
+      if (hostRing && (hostRing.cx - mx) * nx + (hostRing.cy - my) * ny < 0) {
+        nx = -nx; ny = -ny;
+      }
       if (b.order === 2) {
-        const o = 2.6;
-        svgBonds += `<line x1="${(x1+nx*o).toFixed(1)}" y1="${(y1+ny*o).toFixed(1)}" x2="${(x2+nx*o).toFixed(1)}" y2="${(y2+ny*o).toFixed(1)}" stroke="#1e293b" stroke-width="1.6"/>` +
-          `<line x1="${(x1-nx*o).toFixed(1)}" y1="${(y1-ny*o).toFixed(1)}" x2="${(x2-nx*o).toFixed(1)}" y2="${(y2-ny*o).toFixed(1)}" stroke="#1e293b" stroke-width="1.6"/>`;
+        if (hostRing) {
+          const o = 4.4, trim = 0.14;
+          const ix1 = x1 + dx * trim + nx * o, iy1 = y1 + dy * trim + ny * o;
+          const ix2 = x2 - dx * trim + nx * o, iy2 = y2 - dy * trim + ny * o;
+          svgBonds += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#1e293b" stroke-width="1.7" stroke-linecap="round"/>` +
+            `<line x1="${ix1.toFixed(1)}" y1="${iy1.toFixed(1)}" x2="${ix2.toFixed(1)}" y2="${iy2.toFixed(1)}" stroke="#1e293b" stroke-width="1.5" stroke-linecap="round"/>`;
+        } else {
+          const o = 2.6;
+          svgBonds += `<line x1="${(x1+nx*o).toFixed(1)}" y1="${(y1+ny*o).toFixed(1)}" x2="${(x2+nx*o).toFixed(1)}" y2="${(y2+ny*o).toFixed(1)}" stroke="#1e293b" stroke-width="1.6"/>` +
+            `<line x1="${(x1-nx*o).toFixed(1)}" y1="${(y1-ny*o).toFixed(1)}" x2="${(x2-nx*o).toFixed(1)}" y2="${(y2-ny*o).toFixed(1)}" stroke="#1e293b" stroke-width="1.6"/>`;
+        }
       } else if (b.order === 3) {
         const o = 3.2;
         svgBonds += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#1e293b" stroke-width="1.5"/>` +
           `<line x1="${(x1+nx*o).toFixed(1)}" y1="${(y1+ny*o).toFixed(1)}" x2="${(x2+nx*o).toFixed(1)}" y2="${(y2+ny*o).toFixed(1)}" stroke="#1e293b" stroke-width="1.4"/>` +
           `<line x1="${(x1-nx*o).toFixed(1)}" y1="${(y1-ny*o).toFixed(1)}" x2="${(x2-nx*o).toFixed(1)}" y2="${(y2-ny*o).toFixed(1)}" stroke="#1e293b" stroke-width="1.4"/>`;
       } else if (b.order === 4) {
-        const o = 2.5;
-        svgBonds += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#1e293b" stroke-width="1.6"/>` +
-          `<line x1="${(x1+nx*o*1.4).toFixed(1)}" y1="${(y1+ny*o*1.4).toFixed(1)}" x2="${(x2+nx*o*1.4).toFixed(1)}" y2="${(y2+ny*o*1.4).toFixed(1)}" stroke="#0e5a6d" stroke-width="1.2" stroke-dasharray="3.2,2.4"/>`;
+        const o = 4.2, trim = 0.14;
+        const ix1 = x1 + dx * trim + nx * o, iy1 = y1 + dy * trim + ny * o;
+        const ix2 = x2 - dx * trim + nx * o, iy2 = y2 - dy * trim + ny * o;
+        svgBonds += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#1e293b" stroke-width="1.7" stroke-linecap="round"/>` +
+          `<line x1="${ix1.toFixed(1)}" y1="${iy1.toFixed(1)}" x2="${ix2.toFixed(1)}" y2="${iy2.toFixed(1)}" stroke="#0e5a6d" stroke-width="1.25" stroke-dasharray="3.2,2.4" stroke-linecap="round"/>`;
       } else {
         svgBonds += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#1e293b" stroke-width="1.7" stroke-linecap="round"/>`;
       }
