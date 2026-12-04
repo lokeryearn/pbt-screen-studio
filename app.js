@@ -80,7 +80,7 @@
 
   const I18N = {
     zh: {
-      page_title: "PBT-Screen Studio · 污染物多表征筛查与化学空间审计平台",
+      page_title: "PBT-Screen Studio · 新污染物 PBT 多表征筛查与化学空间审计平台",
       nav_workbench: "单分子工作台", nav_pipeline: "批量流水线", nav_space: "S127 化学空间", nav_audit: "溯源审计",
       tip_theme: "浅色 / 暗黑切换", tip_backend: "点击重新检测本地推理服务",
       status_checking: "检测引擎…", status_live: "5×5 完整模型就绪", status_warming: "5×5 模型预热中…", status_offline: "浏览器实时引擎就绪",
@@ -130,7 +130,7 @@
       au_sim_t: "相似度分层 MCC（CatBoost vs kNN）", au_sim_s: "低相似度（<0.30，n=80）仅含 3 条监管 A1",
       au_fup_t: "延伸探索：跨模态、独立端点与实验条件先导",
       au_fup_s: "如实区分正向信号（实验浓度+时长使 BCF RMSE 降 24.8%–34.2%）与受配对样本限制的阴性探索",
-      foot_left: "PBT-Screen Studio · 污染物多表征筛查与来源覆域审计平台",
+      foot_left: "PBT-Screen Studio · 新污染物 PBT 多表征筛查与来源覆域审计平台",
       sk_title: "常见污染物骨架速绘器（2D Sketcher）", ph_sketcher: "点击右侧骨架或直接编辑 SMILES…",
       sk_frags_t: "一键载入核心骨架 / 典型污染物", btn_cancel: "取消", sk_apply: "载入并立即预测 →",
       api_title: "本地 REST API & 自动化调用示例",
