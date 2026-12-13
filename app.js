@@ -132,6 +132,7 @@
       au_fup_s: "如实区分正向信号（实验浓度+时长使 BCF RMSE 降 24.8%–34.2%）与受配对样本限制的阴性探索",
       foot_left: "PBT-Screen Studio · 新污染物 PBT 多表征筛查与来源覆域审计平台",
       sk_title: "常见污染物骨架速绘器（2D Sketcher）", ph_sketcher: "点击右侧骨架或直接编辑 SMILES…",
+      sk_undo: "撤销", sk_del_atom: "删去选中",
       sk_frags_t: "一键载入核心骨架 / 典型污染物", btn_cancel: "取消", sk_apply: "载入并立即预测 →",
       api_title: "本地 REST API & 自动化调用示例",
       api_sub: "启动本地服务（http://127.0.0.1:8765）后，可直接通过 HTTP 接口集成到脚本、工作流或电子实验记录本。",
@@ -190,6 +191,7 @@
       au_fup_s: "Separates positive pilot (conc. + duration cuts BCF RMSE 24.8%–34.2%) from sparse-pairing null runs",
       foot_left: "PBT-Screen Studio · Multimodal Pollutant Screening & Provenance Audit",
       sk_title: "Pollutant Scaffold Sketcher (2D Sketcher)", ph_sketcher: "Pick a scaffold on the right or edit SMILES…",
+      sk_undo: "Undo", sk_del_atom: "Remove Site",
       sk_frags_t: "Quick-Load Core Scaffolds / Pollutants", btn_cancel: "Cancel", sk_apply: "Load & Predict →",
       api_title: "Local REST API & Automation Examples",
       api_sub: "With the local server running (http://127.0.0.1:8765), call these HTTP endpoints from scripts, pipelines, or ELNs.",
@@ -1796,9 +1798,19 @@
     renderSuChart(); renderDslChart(); renderGlobalShapChart(); renderSimStrataChart(); renderFollowupGrid();
   }
 
-  // ==================== MODALS: 2D SKETCHER (RDKit CoordGen + Macrocycle JS) & REST API ====================
+  // ==================== MODALS: 2D SKETCHER (Site-Selectable + Strict Valence Audit) & REST API ====================
   let sketcherRefreshFn = null;
-  let sketcherSvgTimer = null;
+  let sketcherSelectedIdx = -1;
+  let sketcherHistory = [];
+  let sketcherNotice = null; // { kind: "ok"|"warn"|"err", text: string }
+
+  function pushSketcherHistory(smi) {
+    const clean = (smi || "").trim();
+    if (!sketcherHistory.length || sketcherHistory[sketcherHistory.length - 1] !== clean) {
+      sketcherHistory.push(clean);
+      if (sketcherHistory.length > 30) sketcherHistory.shift();
+    }
+  }
 
   function renderSketcherPalette() {
     if (!HAS_MOL3D) return;
@@ -1806,43 +1818,162 @@
     $("#sketcherFrags").innerHTML = window.PBTMol3D.FRAGMENTS.map((f, i) => `
       <button class="frag-btn" type="button" data-fidx="${i}"><span>${esc(state.lang === "en" && f.name_en ? f.name_en : f.name)}</span><span class="badge badge-slate">${esc(state.lang === "en" && f.cat_en ? f.cat_en : f.cat)}</span></button>`).join("");
     $$("#sketcherFrags .frag-btn").forEach((b) => b.addEventListener("click", () => {
+      pushSketcherHistory(smiEl.value);
       smiEl.value = window.PBTMol3D.FRAGMENTS[Number(b.dataset.fidx)].smi;
+      sketcherSelectedIdx = -1;
+      sketcherNotice = null;
       if (sketcherRefreshFn) sketcherRefreshFn();
     }));
     $("#sketcherSubs").innerHTML = window.PBTMol3D.SUBSTITUENTS.map((sub, i) => `
       <button class="chip" type="button" data-sidx="${i}">${esc(state.lang === "en" && sub.label_en ? sub.label_en : sub.label)}</button>`).join("");
     $$("#sketcherSubs .chip").forEach((b) => b.addEventListener("click", () => {
-      smiEl.value = window.PBTMol3D.SUBSTITUENTS[Number(b.dataset.sidx)].fn(smiEl.value);
+      const sub = window.PBTMol3D.SUBSTITUENTS[Number(b.dataset.sidx)];
+      const cur = smiEl.value.trim();
+      const res = window.PBTBrowserEngine.attachGroupToSmiles(cur, sketcherSelectedIdx, sub.group);
+      if (!res.ok) {
+        sketcherNotice = { kind: "warn", text: state.lang === "en" ? (res.error_en || res.error) : res.error };
+        if (sketcherRefreshFn) sketcherRefreshFn();
+        return;
+      }
+      pushSketcherHistory(cur);
+      smiEl.value = res.smiles;
+      sketcherSelectedIdx = res.nextSelectedIdx;
+      sketcherNotice = res.autoAdvanced
+        ? {
+            kind: "ok",
+            text: t(
+              `原位点已饱和，已按化学价态自动连接至 #${res.attachedAt + 1} 位点`,
+              `Previous site saturated; attached at valid site #${res.attachedAt + 1}`
+            ),
+          }
+        : {
+            kind: "ok",
+            text: t(
+              `已在 #${res.attachedAt + 1} 位点连接 ${sub.label.replace(/^\+\s*/, "")}（符合化学价态）`,
+              `Attached ${sub.label_en.replace(/^\+\s*/, "")} at site #${res.attachedAt + 1} (valence valid)`
+            ),
+          };
       if (sketcherRefreshFn) sketcherRefreshFn();
     }));
   }
 
   function initSketcher() {
     if (!HAS_MOL3D) return;
-    const smiEl = $("#sketcherSmiInput"), prevEl = $("#sketcherPreview");
+    const smiEl = $("#sketcherSmiInput"), prevEl = $("#sketcherPreview"), barEl = $("#sketcherSiteBar");
+    const applyBtn = $("#sketcherApplyBtn");
     sketcherRefreshFn = () => {
       const s = smiEl.value.trim();
-      if (sketcherSvgTimer) clearTimeout(sketcherSvgTimer);
-      if (!s) { prevEl.innerHTML = `<span class="muted-text">${t("点击右侧骨架或输入 SMILES 预览 2D 结构", "Pick a scaffold or enter SMILES to preview 2D structure")}</span>`; return; }
+      if (!s) {
+        sketcherSelectedIdx = -1;
+        prevEl.innerHTML = `<span class="muted-text">${t("点击右侧骨架或输入 SMILES 预览 2D 结构", "Pick a scaffold or enter SMILES to preview 2D structure")}</span>`;
+        if (barEl) {
+          barEl.className = "sketcher-site-bar";
+          barEl.textContent = t("请先点击右侧载入基础骨架，再在图上点选碳原子添加取代基", "Pick a scaffold on the right, then click any open atom to attach groups");
+        }
+        if (applyBtn) applyBtn.disabled = true;
+        return;
+      }
       try {
-        prevEl.innerHTML = window.PBTBrowserEngine.renderSmiles2DSvg(window.PBTBrowserEngine.parseSmilesSingle(s));
+        const g = window.PBTBrowserEngine.parseSmilesSingle(s);
+        const val = window.PBTBrowserEngine.validateGraphValence(g);
+        if (sketcherSelectedIdx < 0 || sketcherSelectedIdx >= g.atoms.length) {
+          sketcherSelectedIdx = window.PBTBrowserEngine.pickNextSubstitutableAtom(g, -1);
+        }
+        prevEl.innerHTML = window.PBTBrowserEngine.renderSmiles2DSvg(g, {
+          interactive: true,
+          selectedIdx: sketcherSelectedIdx,
+        });
+        // Bind click selection on every rendered atom hotspot
+        prevEl.querySelectorAll(".sk-atom").forEach((node) => {
+          node.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            sketcherSelectedIdx = Number(node.dataset.aidx);
+            sketcherNotice = null;
+            sketcherRefreshFn();
+          });
+        });
+
+        if (barEl) {
+          if (!val.ok) {
+            barEl.className = "sketcher-site-bar is-err";
+            barEl.textContent = t(`化学价态异常：${val.issues[0].msg}`, `Invalid valence: ${val.issues[0].msg_en}`);
+          } else if (sketcherNotice) {
+            barEl.className = `sketcher-site-bar is-${sketcherNotice.kind}`;
+            barEl.textContent = sketcherNotice.text;
+          } else if (sketcherSelectedIdx >= 0 && sketcherSelectedIdx < g.atoms.length) {
+            const a = g.atoms[sketcherSelectedIdx];
+            const fv = window.PBTBrowserEngine.getFreeValence(a);
+            const siteName = `${a.aromatic ? t("芳环 ", "Aromatic ") : ""}${a.elem}#${sketcherSelectedIdx + 1}`;
+            if (fv > 0) {
+              barEl.className = "sketcher-site-bar is-ok";
+              barEl.textContent = t(
+                `当前位点：${siteName}（剩余可取代位：${fv}）· 点击画布任意绿圈可切换位点`,
+                `Selected site: ${siteName} (${fv} open valence) · Click any dashed teal circle to switch`
+              );
+            } else {
+              barEl.className = "sketcher-site-bar is-warn";
+              barEl.textContent = t(
+                `当前位点：${siteName}（化合价已饱和，不可再加基团；若为环外取代基可点“删去选中”）`,
+                `Selected site: ${siteName} (valence saturated; click "Remove Site" if pendant)`
+              );
+            }
+          } else {
+            barEl.className = "sketcher-site-bar is-warn";
+            barEl.textContent = t("当前分子所有位点化合价均已饱和（可点选环外基团删除或撤销）", "All atoms are valence-saturated (select a pendant group to remove or Undo)");
+          }
+        }
+        if (applyBtn) applyBtn.disabled = !val.ok;
       } catch (e) {
         prevEl.innerHTML = `<span style="color:var(--crimson);font-size:12px;">${esc(e.message)}</span>`;
-      }
-      // Upgrade seamlessly to RDKit CoordGen 2D (with stereochemistry wedges!) when local RDKit backend is online
-      if (state.rdkitAvailable) {
-        sketcherSvgTimer = setTimeout(() => {
-          fetch(apiUrl(`/api/svg?smiles=${encodeURIComponent(s)}`))
-            .then((r) => (r.ok ? r.text() : null))
-            .then((svg) => { if (svg && smiEl.value.trim() === s) prevEl.innerHTML = svg; })
-            .catch(() => {});
-        }, 160);
+        if (barEl) {
+          barEl.className = "sketcher-site-bar is-err";
+          barEl.textContent = t(`SMILES 语法错误：${e.message}`, `SMILES syntax error: ${e.message}`);
+        }
+        if (applyBtn) applyBtn.disabled = true;
       }
     };
     renderSketcherPalette();
-    smiEl.addEventListener("input", sketcherRefreshFn);
-    $("#sketcherClearBtn").addEventListener("click", () => { smiEl.value = ""; sketcherRefreshFn(); });
+    smiEl.addEventListener("input", () => {
+      sketcherSelectedIdx = -1;
+      sketcherNotice = null;
+      sketcherRefreshFn();
+    });
+    $("#sketcherUndoBtn").addEventListener("click", () => {
+      if (!sketcherHistory.length) {
+        sketcherNotice = { kind: "warn", text: t("已是初始状态，无可撤销步骤", "Nothing left to undo") };
+        sketcherRefreshFn();
+        return;
+      }
+      smiEl.value = sketcherHistory.pop();
+      sketcherSelectedIdx = -1;
+      sketcherNotice = { kind: "ok", text: t("已撤销上一步操作", "Reverted last edit") };
+      sketcherRefreshFn();
+    });
+    $("#sketcherDelAtomBtn").addEventListener("click", () => {
+      const cur = smiEl.value.trim();
+      const res = window.PBTBrowserEngine.removeAtomOrBranch(cur, sketcherSelectedIdx);
+      if (!res.ok) {
+        sketcherNotice = { kind: "warn", text: state.lang === "en" ? (res.error_en || res.error) : res.error };
+        sketcherRefreshFn();
+        return;
+      }
+      pushSketcherHistory(cur);
+      smiEl.value = res.smiles;
+      sketcherSelectedIdx = res.nextSelectedIdx;
+      sketcherNotice = { kind: "ok", text: t("已删除选中的取代基", "Removed selected substituent") };
+      sketcherRefreshFn();
+    });
+    $("#sketcherClearBtn").addEventListener("click", () => {
+      if (smiEl.value.trim()) pushSketcherHistory(smiEl.value);
+      smiEl.value = "";
+      sketcherSelectedIdx = -1;
+      sketcherNotice = null;
+      sketcherRefreshFn();
+    });
     $("#openSketcherBtn").addEventListener("click", () => {
+      sketcherHistory = [];
+      sketcherSelectedIdx = -1;
+      sketcherNotice = null;
       smiEl.value = $("#smilesInput").value.trim() || "c1ccc(-c2ccccc2)cc1";
       sketcherRefreshFn();
       $("#sketcherModal").classList.remove("hidden");
@@ -1850,6 +1981,17 @@
     $("#sketcherApplyBtn").addEventListener("click", () => {
       const s = smiEl.value.trim();
       if (!s) return;
+      try {
+        const g = window.PBTBrowserEngine.parseSmilesSingle(s);
+        const val = window.PBTBrowserEngine.validateGraphValence(g);
+        if (!val.ok) {
+          sketcherNotice = { kind: "err", text: t(`化学价态异常，无法载入：${val.issues[0].msg}`, `Invalid valence: ${val.issues[0].msg_en}`) };
+          sketcherRefreshFn();
+          return;
+        }
+      } catch (e) {
+        return;
+      }
       $("#sketcherModal").classList.add("hidden");
       $("#smilesInput").value = s;
       renderPresets("");

@@ -405,8 +405,11 @@
       <div class="sketcher-body">
         <div class="sketcher-left">
           <div class="sketcher-preview" id="sketcherPreview"></div>
+          <div class="sketcher-site-bar" id="sketcherSiteBar">点击 2D 结构中的原子选择取代位点（绿圈 = 当前位点，自动校验化合价）</div>
           <div class="sketcher-smi-row">
             <input id="sketcherSmiInput" type="text" spellcheck="false" data-i18n-placeholder="ph_sketcher" placeholder="点击右侧骨架或直接编辑 SMILES…" />
+            <button id="sketcherUndoBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="sk_undo">撤销</button>
+            <button id="sketcherDelAtomBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="sk_del_atom">删去选中</button>
             <button id="sketcherClearBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="btn_clear">清空</button>
           </div>
           <div class="sub-chips" id="sketcherSubs"></div>

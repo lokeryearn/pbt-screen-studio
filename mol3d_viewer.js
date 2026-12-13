@@ -636,21 +636,23 @@
   ];
 
   const SUBSTITUENTS = [
-    { label: "+ 氟 (-F)", label_en: "+ Fluoro (-F)", fn: (s) => appendSub(s, "F") },
-    { label: "+ 氯 (-Cl)", label_en: "+ Chloro (-Cl)", fn: (s) => appendSub(s, "Cl") },
-    { label: "+ 溴 (-Br)", label_en: "+ Bromo (-Br)", fn: (s) => appendSub(s, "Br") },
-    { label: "+ 三氟甲基 (-CF3)", label_en: "+ Trifluoromethyl (-CF3)", fn: (s) => appendSub(s, "C(F)(F)F") },
-    { label: "+ 羧酸 (-COOH)", label_en: "+ Carboxyl (-COOH)", fn: (s) => appendSub(s, "C(=O)O") },
-    { label: "+ 羟基 (-OH)", label_en: "+ Hydroxyl (-OH)", fn: (s) => appendSub(s, "O") },
-    { label: "+ 磺酸 (-SO3H)", label_en: "+ Sulfonic (-SO3H)", fn: (s) => appendSub(s, "S(=O)(=O)O") },
-    { label: "+ 丙基链 (-CCC)", label_en: "+ Propyl (-CCC)", fn: (s) => appendSub(s, "CCC") },
+    { label: "+ 氟 (-F)", label_en: "+ Fluoro (-F)", group: "F", fn: (s, idx) => appendSub(s, "F", idx) },
+    { label: "+ 氯 (-Cl)", label_en: "+ Chloro (-Cl)", group: "Cl", fn: (s, idx) => appendSub(s, "Cl", idx) },
+    { label: "+ 溴 (-Br)", label_en: "+ Bromo (-Br)", group: "Br", fn: (s, idx) => appendSub(s, "Br", idx) },
+    { label: "+ 三氟甲基 (-CF3)", label_en: "+ Trifluoromethyl (-CF3)", group: "C(F)(F)F", fn: (s, idx) => appendSub(s, "C(F)(F)F", idx) },
+    { label: "+ 羧酸 (-COOH)", label_en: "+ Carboxyl (-COOH)", group: "C(=O)O", fn: (s, idx) => appendSub(s, "C(=O)O", idx) },
+    { label: "+ 羟基 (-OH)", label_en: "+ Hydroxyl (-OH)", group: "O", fn: (s, idx) => appendSub(s, "O", idx) },
+    { label: "+ 磺酸 (-SO3H)", label_en: "+ Sulfonic (-SO3H)", group: "S(=O)(=O)O", fn: (s, idx) => appendSub(s, "S(=O)(=O)O", idx) },
+    { label: "+ 丙基链 (-CCC)", label_en: "+ Propyl (-CCC)", group: "CCC", fn: (s, idx) => appendSub(s, "CCC", idx) },
   ];
 
-  function appendSub(smi, group) {
+  function appendSub(smi, group, atomIdx) {
+    if (typeof window !== "undefined" && window.PBTBrowserEngine && window.PBTBrowserEngine.attachGroupToSmiles) {
+      const res = window.PBTBrowserEngine.attachGroupToSmiles(smi, atomIdx, group);
+      return res.ok ? res.smiles : smi;
+    }
     const s = (smi || "").trim();
     if (!s) return group;
-    // If ends with aromatic ring digit like c1, attach substituent inside ring before last c1 or directly
-    if (/c\d$/.test(s)) return s.slice(0, -1) + `(${group})` + s.slice(-1);
     return `${s}(${group})`;
   }
 

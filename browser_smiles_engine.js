@@ -625,7 +625,7 @@
     return rings;
   }
 
-  function renderSmiles2DSvg(graph) {
+  function renderSmiles2DSvg(graph, opts) {
     const { atoms, bonds } = graph;
     const N = atoms.length;
     if (N === 1) {
@@ -1010,7 +1010,354 @@
         `<text x="${cx.toFixed(1)}" y="${(cy + 4.5).toFixed(1)}" text-anchor="middle" font-size="12.5" font-weight="700" font-family="Helvetica, Arial, sans-serif" fill="${col}">${lbl}</text>`;
     }
 
-    return `<svg viewBox="0 0 ${vw.toFixed(1)} ${vh.toFixed(1)}" xmlns="http://www.w3.org/2000/svg"><rect width="${vw.toFixed(1)}" height="${vh.toFixed(1)}" fill="#ffffff"/>${svgBonds}${svgAtoms}</svg>`;
+    let svgInteractive = "";
+    if (opts && opts.interactive) {
+      const selIdx = typeof opts.selectedIdx === "number" ? opts.selectedIdx : -1;
+      for (let i = 0; i < N; i++) {
+        const a = atoms[i];
+        const cx = x[i] + ox, cy = y[i] + oy;
+        const fv = getFreeValence(a);
+        const isSel = i === selIdx;
+        const cls = isSel ? (fv > 0 ? "sk-atom is-selected" : "sk-atom is-selected-sat") : (fv > 0 ? "sk-atom is-open" : "sk-atom is-sat");
+        const ringR = isSel ? 11.5 : (fv > 0 ? 7.2 : 6.0);
+        const fill = isSel
+          ? (fv > 0 ? "rgba(13,148,136,0.22)" : "rgba(217,119,6,0.20)")
+          : (fv > 0 ? "rgba(13,148,136,0.10)" : "transparent");
+        const stroke = isSel
+          ? (fv > 0 ? "#0d9488" : "#d97706")
+          : (fv > 0 ? "rgba(13,148,136,0.52)" : "transparent");
+        const sw = isSel ? "2.1" : "1.1";
+        const dash = isSel ? "" : ' stroke-dasharray="2.4,1.8"';
+        const tip = fv > 0
+          ? `${a.aromatic ? "芳环 " : ""}${a.elem}#${i + 1}（可连 ${fv} 个取代基）`
+          : `${a.aromatic ? "芳环 " : ""}${a.elem}#${i + 1}（价态已饱和）`;
+        svgInteractive += `<g class="${cls}" data-aidx="${i}" data-fv="${fv}" style="cursor:pointer;">` +
+          `<title>${tip}</title>` +
+          `<circle class="sk-ring" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${ringR}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>` +
+          `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="13.5" fill="transparent"/>` +
+          `</g>`;
+      }
+    }
+
+    return `<svg viewBox="0 0 ${vw.toFixed(1)} ${vh.toFixed(1)}" xmlns="http://www.w3.org/2000/svg"><rect width="${vw.toFixed(1)}" height="${vh.toFixed(1)}" fill="#ffffff"/>${svgBonds}${svgAtoms}${svgInteractive}</svg>`;
+  }
+
+  // ==================== CHEMICAL VALENCE & GRAPH-BASED 2D SKETCHER EDITOR ====================
+  function getAtomBondStats(a) {
+    let aromBonds = 0, nonAromOrder = 0, totalOrder = 0;
+    for (const nb of a.neighbors) {
+      if (nb.order === 4) { aromBonds++; totalOrder += 1.5; }
+      else { nonAromOrder += nb.order; totalOrder += nb.order; }
+    }
+    return { aromBonds, nonAromOrder, totalOrder };
+  }
+
+  function getFreeValence(a) {
+    if (!a || a.elem === "H" || HALOGENS.has(a.elem)) return 0;
+    const { aromBonds, nonAromOrder, totalOrder } = getAtomBondStats(a);
+    if (a.aromatic) {
+      if (a.elem === "C") {
+        // Benzene ring c: 2 aromatic bonds -> max 1 single substituent; fused bridgehead (>=3 arom) -> 0
+        if (aromBonds >= 3) return 0;
+        return Math.max(0, 1 - nonAromOrder);
+      }
+      if (a.elem === "N") {
+        if (a.bracket && a.expH > 0) return a.expH;
+        return 0;
+      }
+      return 0;
+    }
+    if (a.bracket) return Math.max(0, a.expH || 0);
+    if (a.elem === "C" || a.elem === "Si") return Math.max(0, 4 - Math.ceil(totalOrder));
+    if (a.elem === "N" || a.elem === "P" || a.elem === "B") return Math.max(0, 3 - Math.ceil(totalOrder));
+    if (a.elem === "O") return Math.max(0, 2 - Math.ceil(totalOrder));
+    if (a.elem === "S") {
+      const eff = Math.ceil(totalOrder);
+      if (eff <= 2) return 2 - eff;
+      return 0;
+    }
+    return 0;
+  }
+
+  function validateGraphValence(graph) {
+    const issues = [];
+    for (let i = 0; i < graph.atoms.length; i++) {
+      const a = graph.atoms[i];
+      const { aromBonds, nonAromOrder, totalOrder } = getAtomBondStats(a);
+      if (a.elem === "C") {
+        if (a.aromatic) {
+          if ((aromBonds === 2 && nonAromOrder > 1) || (aromBonds >= 3 && nonAromOrder > 0) || totalOrder > 4.5) {
+            issues.push({ idx: i, elem: a.elem, msg: `芳环 C#${i + 1} 超价（芳环碳最多只能连 1 个取代基）`, msg_en: `Aromatic C#${i + 1} exceeds valence (max 1 substituent)` });
+          }
+        } else if (totalOrder > 4) {
+          issues.push({ idx: i, elem: a.elem, msg: `碳原子 C#${i + 1} 键级达 ${totalOrder}，超出四价上限`, msg_en: `Carbon C#${i + 1} bond order ${totalOrder} exceeds tetravalence` });
+        }
+      } else if (HALOGENS.has(a.elem) && totalOrder > 1) {
+        issues.push({ idx: i, elem: a.elem, msg: `卤素 ${a.elem}#${i + 1} 为单价原子，键级达 ${totalOrder}`, msg_en: `Halogen ${a.elem}#${i + 1} exceeds monovalence` });
+      } else if (a.elem === "O" && a.charge === 0 && totalOrder > 2) {
+        issues.push({ idx: i, elem: a.elem, msg: `中性氧原子 O#${i + 1} 键级达 ${totalOrder}，超出二价`, msg_en: `Neutral oxygen O#${i + 1} exceeds divalence` });
+      } else if (a.elem === "N" && a.charge === 0 && totalOrder > 4) {
+        issues.push({ idx: i, elem: a.elem, msg: `氮原子 N#${i + 1} 键级达 ${totalOrder}，超出常见价态`, msg_en: `Nitrogen N#${i + 1} exceeds standard valence` });
+      }
+    }
+    return { ok: issues.length === 0, issues };
+  }
+
+  function isPairChemicallySensible(hostAtom, subRootAtom) {
+    if (!hostAtom || !subRootAtom) return true;
+    // Prevent chemically unstable O-halogen (hypohalite) or O-O (peroxide) bonds during quick sketching
+    if (hostAtom.elem === "O" && (HALOGENS.has(subRootAtom.elem) || subRootAtom.elem === "O")) return false;
+    return true;
+  }
+
+  function pickNextSubstitutableAtom(graph, preferAfterIdx, subRootAtom) {
+    const N = graph.atoms.length;
+    if (!N) return -1;
+    const start = (typeof preferAfterIdx === "number" && preferAfterIdx >= 0) ? (preferAfterIdx + 1) % N : 0;
+    // Priority 1: Ring C, Priority 2: Chain C, Priority 3: Other chemically valid heteroatoms (e.g. N, O for alkylation)
+    for (let pass = 0; pass < 3; pass++) {
+      for (let k = 0; k < N; k++) {
+        const idx = (start + k) % N;
+        const a = graph.atoms[idx];
+        if (getFreeValence(a) <= 0) continue;
+        if (subRootAtom && !isPairChemicallySensible(a, subRootAtom)) continue;
+        if (pass === 0 && a.elem === "C" && a.inRing) return idx;
+        if (pass === 1 && a.elem === "C") return idx;
+        if (pass === 2) return idx;
+      }
+    }
+    return -1;
+  }
+
+  function graphToSmiles(graph) {
+    const { atoms, bonds } = graph;
+    const N = atoms.length;
+    if (!N) return "";
+    const visited = new Uint8Array(N);
+    const parent = new Int32Array(N).fill(-1);
+    const treeChildren = Array.from({ length: N }, () => []);
+    const ringClosures = Array.from({ length: N }, () => []);
+    const seenEdge = new Uint8Array(bonds.length);
+    let nextRingId = 1;
+
+    function dfsBuild(u) {
+      visited[u] = 1;
+      for (const nb of atoms[u].neighbors) {
+        if (seenEdge[nb.idx]) continue;
+        seenEdge[nb.idx] = 1;
+        const v = nb.to;
+        if (!visited[v]) {
+          parent[v] = u;
+          treeChildren[u].push({ to: v, order: nb.order });
+          dfsBuild(v);
+        } else {
+          const rid = nextRingId++;
+          ringClosures[v].push({ rid, order: nb.order, other: u, isOpen: true });
+          ringClosures[u].push({ rid, order: nb.order, other: v, isOpen: false });
+        }
+      }
+    }
+
+    function bondSym(u, v, order) {
+      if (order === 2) return "=";
+      if (order === 3) return "#";
+      if (order === 1 && atoms[u].aromatic && atoms[v].aromatic) return "-";
+      return "";
+    }
+
+    function atomToken(a) {
+      if (a.bracket) {
+        let s = "[";
+        s += a.aromatic ? a.elem.toLowerCase() : a.elem;
+        if (a.expH > 0) s += "H" + (a.expH > 1 ? a.expH : "");
+        if (a.charge > 0) s += "+" + (a.charge > 1 ? a.charge : "");
+        else if (a.charge < 0) s += "-" + (a.charge < -1 ? -a.charge : "");
+        return s + "]";
+      }
+      if (a.aromatic) return a.elem.toLowerCase();
+      return a.elem;
+    }
+
+    function ringDigits(rid) {
+      return rid >= 10 ? `%${rid}` : String(rid);
+    }
+
+    // Estimate subtree size so shorter pendant branches go in (...) and main backbone continues cleanly
+    const subSize = new Int32Array(N);
+    function calcSize(u) {
+      let s = 1;
+      for (const ch of treeChildren[u]) s += calcSize(ch.to);
+      subSize[u] = s;
+      return s;
+    }
+
+    function emit(u) {
+      let out = atomToken(atoms[u]);
+      for (const rc of ringClosures[u]) {
+        const bs = rc.isOpen ? bondSym(u, rc.other, rc.order) : "";
+        out += bs + ringDigits(rc.rid);
+      }
+      const chs = treeChildren[u].slice();
+      if (chs.length > 1) {
+        // Put largest/ring continuation LAST so it stays out of parentheses
+        chs.sort((a, b) => {
+          const ar = atoms[a.to].inRing ? 1 : 0;
+          const br = atoms[b.to].inRing ? 1 : 0;
+          if (ar !== br) return ar - br;
+          return subSize[a.to] - subSize[b.to];
+        });
+      }
+      for (let i = 0; i < chs.length; i++) {
+        const ch = chs[i];
+        const seg = bondSym(u, ch.to, ch.order) + emit(ch.to);
+        if (i < chs.length - 1) out += `(${seg})`;
+        else out += seg;
+      }
+      return out;
+    }
+
+    const parts = [];
+    for (let i = 0; i < N; i++) {
+      if (!visited[i]) {
+        dfsBuild(i);
+        calcSize(i);
+        parts.push(emit(i));
+      }
+    }
+    return parts.join(".");
+  }
+
+  function attachGroupToSmiles(smi, atomIdx, groupSmiles) {
+    const s = (smi || "").trim();
+    if (!s) {
+      const g0 = parseSmilesSingle(groupSmiles);
+      return { ok: true, smiles: graphToSmiles(g0), attachedAt: 0, nextSelectedIdx: pickNextSubstitutableAtom(g0, -1), autoAdvanced: false };
+    }
+    const base = parseSmilesSingle(s);
+    const valCheck = validateGraphValence(base);
+    if (!valCheck.ok) {
+      return { ok: false, error: valCheck.issues[0].msg, error_en: valCheck.issues[0].msg_en };
+    }
+    const sub = parseSmilesSingle(groupSmiles);
+    const subRoot = sub.atoms[0];
+    let targetIdx = (typeof atomIdx === "number" && atomIdx >= 0 && atomIdx < base.atoms.length) ? atomIdx : -1;
+    let autoAdvanced = false;
+    if (targetIdx >= 0 && getFreeValence(base.atoms[targetIdx]) > 0 && !isPairChemicallySensible(base.atoms[targetIdx], subRoot)) {
+      return {
+        ok: false,
+        error: `不符合稳定有机化学常识：不支持在 ${base.atoms[targetIdx].elem}#${targetIdx + 1} 上直接连接 ${subRoot.elem}，请点选碳原子位点`,
+        error_en: `Unstable bond: cannot attach ${subRoot.elem} directly to ${base.atoms[targetIdx].elem}#${targetIdx + 1}; select a carbon site`,
+      };
+    }
+    if (targetIdx < 0 || getFreeValence(base.atoms[targetIdx]) <= 0) {
+      const fallback = pickNextSubstitutableAtom(base, targetIdx, subRoot);
+      if (fallback < 0) {
+        return {
+          ok: false,
+          error: "当前分子已无满足化学价态的可用取代位点（可先点选已有取代基删除或更换骨架）",
+          error_en: "No chemically valid open substitution site left (delete an existing group or switch scaffold)",
+        };
+      }
+      autoAdvanced = targetIdx >= 0;
+      targetIdx = fallback;
+    }
+    const offset = base.atoms.length;
+    const newAtoms = base.atoms.map((a) => ({ ...a, neighbors: a.neighbors.map((nb) => ({ ...nb })) }));
+    const newBonds = base.bonds.map((b) => ({ ...b }));
+    for (const sa of sub.atoms) {
+      newAtoms.push({
+        idx: offset + sa.idx,
+        elem: sa.elem,
+        aromatic: sa.aromatic,
+        charge: sa.charge,
+        expH: sa.expH,
+        bracket: sa.bracket,
+        implicitH: sa.implicitH,
+        neighbors: [],
+      });
+    }
+    for (const sb of sub.bonds) {
+      const u = offset + sb.u, v = offset + sb.v;
+      const bi = newBonds.length;
+      newBonds.push({ u, v, order: sb.order });
+      newAtoms[u].neighbors.push({ to: v, order: sb.order, idx: bi });
+      newAtoms[v].neighbors.push({ to: u, order: sb.order, idx: bi });
+    }
+    // Single bond connecting targetIdx to attachment atom (offset + 0)
+    const linkIdx = newBonds.length;
+    newBonds.push({ u: targetIdx, v: offset, order: 1 });
+    newAtoms[targetIdx].neighbors.push({ to: offset, order: 1, idx: linkIdx });
+    newAtoms[offset].neighbors.push({ to: targetIdx, order: 1, idx: linkIdx });
+    // If bracket atom with expH had a hydrogen replaced, decrement expH
+    if (newAtoms[targetIdx].bracket && newAtoms[targetIdx].expH > 0) {
+      newAtoms[targetIdx].expH -= 1;
+    }
+
+    const merged = finalizeGraph(newAtoms, newBonds, "");
+    const nextSmi = graphToSmiles(merged);
+    const reparsed = parseSmilesSingle(nextSmi);
+    const postCheck = validateGraphValence(reparsed);
+    if (!postCheck.ok) {
+      return { ok: false, error: postCheck.issues[0].msg, error_en: postCheck.issues[0].msg_en };
+    }
+    // Keep selecting same atom if it still has free valence (e.g. aliphatic CH2 -> CH), else advance to next open site!
+    const nextSel = (targetIdx < reparsed.atoms.length && getFreeValence(reparsed.atoms[targetIdx]) > 0)
+      ? targetIdx
+      : pickNextSubstitutableAtom(reparsed, targetIdx);
+    return { ok: true, smiles: nextSmi, attachedAt: targetIdx, nextSelectedIdx: nextSel, autoAdvanced };
+  }
+
+  function removeAtomOrBranch(smi, atomIdx) {
+    const s = (smi || "").trim();
+    if (!s) return { ok: false, error: "当前画布为空", error_en: "Canvas is empty" };
+    const g = parseSmilesSingle(s);
+    const N = g.atoms.length;
+    if (atomIdx < 0 || atomIdx >= N) return { ok: false, error: "请先点选需要删除的取代基原子", error_en: "Select a substituent atom to delete" };
+    if (N <= 1) return { ok: false, error: "已是最后一个原子，请使用清空", error_en: "Cannot delete the last atom" };
+    const a = g.atoms[atomIdx];
+    if (a.inRing) {
+      return { ok: false, error: "为保持骨架完整，不能直接删除环上骨架原子（请点选环外取代基或使用撤销）", error_en: "Cannot delete ring core atom directly; select a pendant group or use Undo" };
+    }
+    // Delete atomIdx; if removing it splits the graph into multiple components, keep the largest component (pruning the whole pendant group cleanly!)
+    const keep = new Set();
+    const vis = new Uint8Array(N);
+    vis[atomIdx] = 1;
+    let bestComp = [];
+    for (let i = 0; i < N; i++) {
+      if (vis[i]) continue;
+      const q = [i], comp = [];
+      vis[i] = 1;
+      while (q.length) {
+        const u = q.shift();
+        comp.push(u);
+        for (const nb of g.atoms[u].neighbors) {
+          if (!vis[nb.to]) { vis[nb.to] = 1; q.push(nb.to); }
+        }
+      }
+      if (comp.length > bestComp.length) bestComp = comp;
+    }
+    for (const u of bestComp) keep.add(u);
+    const idxMap = new Map();
+    const newAtoms = [];
+    for (let i = 0; i < N; i++) {
+      if (!keep.has(i)) continue;
+      idxMap.set(i, newAtoms.length);
+      newAtoms.push({ ...g.atoms[i], idx: newAtoms.length, neighbors: [] });
+    }
+    const newBonds = [];
+    for (const b of g.bonds) {
+      if (keep.has(b.u) && keep.has(b.v)) {
+        const nu = idxMap.get(b.u), nv = idxMap.get(b.v);
+        const bi = newBonds.length;
+        newBonds.push({ u: nu, v: nv, order: b.order });
+        newAtoms[nu].neighbors.push({ to: nv, order: b.order, idx: bi });
+        newAtoms[nv].neighbors.push({ to: nu, order: b.order, idx: bi });
+      }
+    }
+    const nextG = finalizeGraph(newAtoms, newBonds, "");
+    const nextSmi = graphToSmiles(nextG);
+    const reparsed = parseSmilesSingle(nextSmi);
+    return { ok: true, smiles: nextSmi, nextSelectedIdx: pickNextSubstitutableAtom(reparsed, -1) };
   }
 
   // ==================== COMPACT GBDT INFERENCE + LOCAL ATTRIBUTION ====================
@@ -1266,5 +1613,11 @@
     renderSmiles2DSvg,
     estimateAtomShap,
     predictOffline,
+    getFreeValence,
+    validateGraphValence,
+    pickNextSubstitutableAtom,
+    graphToSmiles,
+    attachGroupToSmiles,
+    removeAtomOrBranch,
   };
 });
